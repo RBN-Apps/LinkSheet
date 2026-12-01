@@ -16,6 +16,16 @@ internal class RemoveAllQueryParametersTest {
     private val instagram = setOf("instagram")
 
     @Test
+    fun `bundled rules remove long Instagram tracking values and fork rules while preserving image index`() {
+        assertEquals(
+            "https://www.instagram.com/p/ABC/?img_index=4",
+            cleaner.clearUrl(
+                "https://www.instagram.com/p/ABC/?img_index=4&abcd=abcdefghijklmnopqrst&stkn=tracking&psln=tracking"
+            ).first
+        )
+    }
+
+    @Test
     fun `selection removes unknown repeated and empty parameters and records their names`() {
         val (url, operations) = cleaner.clearUrl(
             "https://www.instagram.com/p/ABC/?custom=one&custom=two&empty=&flag#comments", removeAllQueryProviders = instagram

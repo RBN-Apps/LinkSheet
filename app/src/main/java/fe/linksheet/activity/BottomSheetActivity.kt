@@ -42,6 +42,7 @@ import fe.linksheet.module.resolver.*
 import fe.linksheet.module.resolver.util.LaunchIntent
 import fe.linksheet.module.resolver.util.LaunchOtherProfileIntent
 import fe.linksheet.module.resolver.util.Launchable
+import fe.linksheet.module.viewmodel.BottomSheetState
 import fe.linksheet.module.viewmodel.BottomSheetViewModel
 import fe.linksheet.util.intent.Intents
 import fe.linksheet.util.intent.StandardIntents
@@ -143,7 +144,7 @@ class BottomSheetActivity : BaseComponentActivity(), KoinComponent {
 //        )
 
         LaunchedEffect(key1 = resolveResult) {
-            val expand = resolveResult != IntentResolveResult.Pending
+            val expand = resolveResult != BottomSheetState.Pending
             logger.debug("Resolve result: $resolveResult, will expand=$expand")
             if (expand) {
                 // Need to do this in a separate effect as otherwise the preview image seems to mess up the layout-ing
@@ -159,7 +160,7 @@ class BottomSheetActivity : BaseComponentActivity(), KoinComponent {
             logger.debug("Interaction=$interaction, isClear=${interaction == ResolverInteraction.Clear}, " +
                         "isInitialized=${interaction == ResolverInteraction.Initialized}"
             )
-            if (resolveResult == IntentResolveResult.Pending && interaction != ResolverInteraction.Initialized) {
+            if (resolveResult == BottomSheetState.Pending && interaction != ResolverInteraction.Initialized) {
                 // Request resize on interaction change to accommodate interaction UI
                 sheetState.expand()
             }
@@ -173,6 +174,7 @@ class BottomSheetActivity : BaseComponentActivity(), KoinComponent {
             DefaultBottomSheetStateController(
                 editorLauncher = editorLauncher,
                 dispatch = { interaction ->
+                    logger.debug("Received interaction $interaction")
                     handleInteraction(
                         interaction = interaction,
                         resolveResult = resolveResult,
@@ -215,13 +217,13 @@ class BottomSheetActivity : BaseComponentActivity(), KoinComponent {
                 finish()
             },
             sheetContent = { modifier ->
-                if(bottomSheetLog) {
+                if (bottomSheetLog) {
                     SideEffect {
                         logger.debug("Sheet content for result=$resolveResult, event=$event, interaction=$interaction")
                     }
                 }
                 SheetContent(
-                    resolveResult = resolveResult,
+                    state = resolveResult,
                     modifier = modifier,
                     event = event,
                     interaction = interaction,
@@ -233,14 +235,14 @@ class BottomSheetActivity : BaseComponentActivity(), KoinComponent {
 
     @Composable
     private fun SheetContent(
-        resolveResult: IntentResolveResult,
+        state: BottomSheetState,
         modifier: Modifier,
         event: ResolveEvent,
         interaction: ResolverInteraction,
         controller: BottomSheetStateController,
     ) {
-        when (resolveResult) {
-            is IntentResolveResult.Pending -> {
+        when (state) {
+            is BottomSheetState.Pending -> {
                 LoadingIndicatorWrapper(
                     modifier = modifier,
                     event = event,
@@ -248,7 +250,7 @@ class BottomSheetActivity : BaseComponentActivity(), KoinComponent {
                 )
             }
 
-            is IntentResolveResult.Default -> {
+            is BottomSheetState.Default -> {
                 val enableIgnoreLibRedirectButton by viewModel.enableIgnoreLibRedirectButton.collectAsStateWithLifecycle()
                 val bottomSheetProfileSwitcher by viewModel.bottomSheetProfileSwitcher.collectAsStateWithLifecycle()
                 val bottomSheetNativeLabel by viewModel.bottomSheetNativeLabel.collectAsStateWithLifecycle()
@@ -282,7 +284,7 @@ class BottomSheetActivity : BaseComponentActivity(), KoinComponent {
 
                 BottomSheetApps(
                     modifier = modifier,
-                    result = resolveResult,
+                    state = state,
                     imageLoader = viewModel.imageLoader,
                     enableDownloader = downloaderEnable,
                     enableIgnoreLibRedirectButton = enableIgnoreLibRedirectButton,
@@ -294,21 +296,20 @@ class BottomSheetActivity : BaseComponentActivity(), KoinComponent {
                     bottomSheetNativeLabel = bottomSheetNativeLabel,
                     gridLayout = gridLayout,
                     appListSelectedIdx = viewModel.appListSelectedIdx.intValue,
-                    isPrivateBrowser = viewModel::isPrivateBrowser,
                     controller = controller,
                     showPackage = alwaysShowPackageName,
                     enableActionBar = enableActionBar,
                     hideBottomSheetChoiceButtons = hideBottomSheetChoiceButtons,
                     urlCardDoubleTap = doubleTapUrl,
-                    displayUri = viewModel.displayUri(resolveResult, parameterSelection, trackingParametersRemoved),
+                    displayUri = viewModel.displayUri(state.result, parameterSelection, trackingParametersRemoved),
                     onSelectParameters = if (selectLinkParameters) viewModel::showParameterSelection else null,
                 )
             }
 
-            is IntentResolveResult.IntentParseFailed -> {
+            is BottomSheetState.IntentParseFailed -> {
                 FailureSheetContentWrapper(
                     modifier = modifier,
-                    exception = resolveResult.exception,
+                    exception = state.result.exception,
                     onShareClick = {},
                     onCopyClick = {},
                     onSearchClick = {
@@ -318,16 +319,16 @@ class BottomSheetActivity : BaseComponentActivity(), KoinComponent {
             }
 
 
-            is IntentResolveResult.ResolveUrlFailed, is IntentResolveResult.UrlModificationFailed -> {}
-            is IntentResolveResult.WebSearch -> {}
-            IntentResolveResult.NoScenarioFound -> {}
+            is BottomSheetState.ResolveUrlFailed, is BottomSheetState.UrlModificationFailed -> {}
+            is BottomSheetState.WebSearch -> {}
+            BottomSheetState.NoScenarioFound -> {}
             else -> {}
         }
     }
 
     private fun handleInteraction(
         interaction: BottomSheetInteraction,
-        resolveResult: IntentResolveResult,
+        resolveResult: BottomSheetState,
         isExpanded: Boolean,
         expandSheet: () -> Unit,
         hideSheet: () -> Job
@@ -338,7 +339,7 @@ class BottomSheetActivity : BaseComponentActivity(), KoinComponent {
                     if (interaction.info == null) {
                         showToast(R.string.something_went_wrong, Toast.LENGTH_SHORT)
                     } else {
-                        (resolveResult as? IntentResolveResult.Default)
+                        (resolveResult as? BottomSheetState.Default)
                             ?.let { viewModel.handle(this@BottomSheetActivity, it, interaction, isExpanded, expandSheet) }
                             ?.let { handleLaunch(it) }
                     }

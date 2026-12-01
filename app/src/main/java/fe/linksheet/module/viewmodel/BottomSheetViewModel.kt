@@ -48,13 +48,14 @@ import app.linksheet.feature.clearurls.core.removeAllQueryParameters
 import fe.linksheet.util.intent.StandardIntents
 import fe.std.result.isSuccess
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.core.component.KoinComponent
 import java.io.File
-import java.util.*
+import java.util.Locale
 
 class BottomSheetViewModel(
     val context: Application,
@@ -108,7 +109,7 @@ class BottomSheetViewModel(
     val events = intentResolver.events
     val interactions = intentResolver.interactions
 
-    private val _resolveResultFlow = MutableStateFlow<IntentResolveResult>(IntentResolveResult.Pending)
+    private val _resolveResultFlow = MutableStateFlow<BottomSheetState>(BottomSheetState.Pending)
     val resolveResultFlow = _resolveResultFlow.asStateFlow()
 
     private val _trackingParametersRemoved = MutableStateFlow(false)
@@ -121,7 +122,7 @@ class BottomSheetViewModel(
 
     fun showParameterSelection() {
         if (!selectLinkParameters.value) return
-        val result = _resolveResultFlow.value as? IntentResolveResult.Default ?: return
+        val result = (_resolveResultFlow.value as? BottomSheetState.Default)?.result ?: return
         val source = result.uri?.toString() ?: return
         val selection = _parameterSelection.value?.takeIf { it.source == source }
             ?: LinkParameterSelection.from(source).let {
@@ -144,7 +145,7 @@ class BottomSheetViewModel(
 
     fun applyParameterSelection() {
         val draft = _parameterDraft.value ?: return
-        val result = _resolveResultFlow.value as? IntentResolveResult.Default ?: return
+        val result = (_resolveResultFlow.value as? BottomSheetState.Default)?.result ?: return
         if (selectLinkParameters.value && draft.source == result.uri?.toString()) {
             _parameterSelection.value = draft
             _trackingParametersRemoved.value = false
@@ -199,15 +200,35 @@ class BottomSheetViewModel(
         _latestNewIntent.tryEmit(latestNewIntent)
     }
 
-    fun resolveAsync(intent: SafeIntent, options: ResolveOptions, reset: Boolean = true) = viewModelScope.launch(Dispatchers.IO) {
-        _trackingParametersRemoved.value = false
-        _parameterSelection.value = null
-        _parameterDraft.value = null
-        if (reset) {
-            _resolveResultFlow.emit(IntentResolveResult.Pending)
+    fun resolveAsync(intent: SafeIntent, options: ResolveOptions, reset: Boolean = true): Job {
+        return viewModelScope.launch(Dispatchers.IO) {
+            _trackingParametersRemoved.value = false
+            _parameterSelection.value = null
+            _parameterDraft.value = null
+            if (reset) {
+                _resolveResultFlow.emit(BottomSheetState.Pending)
+            }
+            val resolveResult = intentResolver.resolve(intent, options)
+            val state = buildBottomSheetState(resolveResult)
+            _resolveResultFlow.emit(state)
         }
-        val resolveResult = intentResolver.resolve(intent, options)
-        _resolveResultFlow.emit(resolveResult)
+    }
+
+    private suspend fun buildBottomSheetState(resolveResult: IntentResolveResult): BottomSheetState {
+        return when(resolveResult) {
+            is IntentResolveResult.Default -> {
+                val infoState= buildPrivateBrowsingInfoState(resolveResult)
+                BottomSheetState.Default(resolveResult, infoState)
+            }
+            is IntentResolveResult.IntentParseFailed -> BottomSheetState.IntentParseFailed(resolveResult)
+            is IntentResolveResult.IntentResult -> BottomSheetState.IntentResult(resolveResult)
+            IntentResolveResult.NoScenarioFound -> BottomSheetState.NoScenarioFound
+            is IntentResolveResult.OtherProfile -> BottomSheetState.OtherProfile(resolveResult)
+            IntentResolveResult.Pending -> BottomSheetState.Pending
+            IntentResolveResult.ResolveUrlFailed -> BottomSheetState.ResolveUrlFailed
+            IntentResolveResult.UrlModificationFailed -> BottomSheetState.UrlModificationFailed
+            is IntentResolveResult.WebSearch -> BottomSheetState.WebSearch(resolveResult)
+        }
     }
 
     fun startPackageInfoActivity(context: Activity, info: ActivityAppInfo): Boolean {
@@ -360,13 +381,13 @@ class BottomSheetViewModel(
 
     suspend fun handle(
         activity: BottomSheetActivity,
-        result: IntentResolveResult.Default,
+        state: BottomSheetState.Default,
         interaction: AppInteraction,
         expanded: Boolean,
         requestExpand: () -> Unit
     ): LaunchIntent? {
         val info = interaction.info ?: return null
-        val intent = effectiveIntent(result)
+        val intent = effectiveIntent(state.result)
         if (interaction is AppClickInteraction) {
             return handleClick(
                 activity = activity,
@@ -395,23 +416,23 @@ class BottomSheetViewModel(
         return null
     }
 
-    suspend fun maybeHandleResult(result: IntentResolveResult?): Launchable? {
-        return when (result) {
-            is IntentResolveResult.Default if result.hasAutoLaunchApp && result.app != null -> {
+    suspend fun maybeHandleResult(state: BottomSheetState?): Launchable? {
+        return when (state) {
+            is BottomSheetState.Default if state.result.hasAutoLaunchApp && state.result.app != null -> {
                 makeOpenAppIntent(
-                    result.app,
-                    result.intent,
-                    result.referrer,
-                    result.isRegularPreferredApp,
+                    state.result.app,
+                    state.result.intent,
+                    state.result.referrer,
+                    state.result.isRegularPreferredApp,
                     null,
                     false
                 )
             }
 
-            is IntentResolveResult.IntentResult -> LaunchRawIntent(result.intent)
-            is IntentResolveResult.OtherProfile -> {
+            is BottomSheetState.IntentResult -> LaunchRawIntent(state.result.intent)
+            is BottomSheetState.OtherProfile -> {
                 profileSwitcher.getProfiles()?.singleOrNull()?.let {
-                    LaunchOtherProfileIntent(it, result.url.toString())
+                    LaunchOtherProfileIntent(it, state.result.url.toString())
                 }
             }
 
@@ -419,14 +440,41 @@ class BottomSheetViewModel(
         }
     }
 
-    suspend fun isPrivateBrowser(hasUri: Boolean, info: ActivityAppInfo): Browser? = withContext(Dispatchers.IO) {
-        when {
-            !enableRequestPrivateBrowsingButton.value || !hasUri -> null
-            else -> privateBrowserUseCase.isAllowedKnownBrowser(info.componentName, true)
+    suspend fun buildPrivateBrowsingInfoState(resolveResult: IntentResolveResult.Default): PrivateBrowsingInfoState {
+        val hasUri = resolveResult.uri != null
+        if (!enableRequestPrivateBrowsingButton.value || !hasUri) return PrivateBrowsingInfoState(emptyMap())
+        val allApps = resolveResult.resolved + resolveResult.filteredItem
+        val map = mutableMapOf<ActivityAppInfo, Browser>()
+        for (info in allApps) {
+            if (info == null) continue
+            val browser = privateBrowserUseCase.isAllowedKnownBrowser(info.componentName, true) ?: continue
+            map[info] = browser
         }
+        return PrivateBrowsingInfoState(map)
     }
 
     fun getMetaData(activity: Activity): Bundle? {
         return metaDataHandler.getMetaData(activity)
+    }
+}
+
+// Need to wrap resolver results since Default needs private browsing state infos which are not a resolver concern
+// TODO: Clean this up by not embedding result and instead copying props of each IntentResolveState?
+sealed interface BottomSheetState {
+    data object Pending : BottomSheetState
+    data class WebSearch(val result: IntentResolveResult.WebSearch) : BottomSheetState
+    class IntentResult(val result: IntentResolveResult.IntentResult) : BottomSheetState
+    class OtherProfile(val result: IntentResolveResult.OtherProfile) : BottomSheetState
+    class Default(val result: IntentResolveResult.Default, val privateBrowsingInfoState: PrivateBrowsingInfoState) : BottomSheetState
+    data class IntentParseFailed(val result: IntentResolveResult.IntentParseFailed) : BottomSheetState
+    data object UrlModificationFailed : BottomSheetState
+    data object ResolveUrlFailed : BottomSheetState
+    data object NoScenarioFound : BottomSheetState
+}
+
+@JvmInline
+value class PrivateBrowsingInfoState(private val map: Map<ActivityAppInfo, Browser>) {
+    fun getBrowser(activityAppInfo: ActivityAppInfo): Browser? {
+        return map[activityAppInfo]
     }
 }
