@@ -22,10 +22,10 @@ enum class LinkHandling {
 @Immutable
 // TODO: Remove open once we no longer need PreferredAppCompatInfo
 open class DomainVerificationAppInfo(
-    val appInfo: AppInfo,
+    open val appInfo: AppInfo,
     val linkHandling: LinkHandling,
     val stateNone: MutableList<String>,
-    val stateSelected: MutableList<String>,
+    open val stateSelected: MutableList<String>,
     val stateVerified: MutableList<String>,
 ) : Parcelable, IAppInfo by appInfo {
 
@@ -61,6 +61,7 @@ data class ActivityAppInfoStatus(
 class ActivityAppInfo(
     val appInfo: AppInfo,
     val componentInfo: @RawValue ComponentInfo,
+    val componentLabel: String?,
 ) : Parcelable, IAppInfo by appInfo {
 
     @IgnoredOnParcel
@@ -68,6 +69,9 @@ class ActivityAppInfo(
 
     @IgnoredOnParcel
     val flatComponentName by lazy { componentName.flattenToString() }
+
+    @IgnoredOnParcel
+    val flatShortComponentName by lazy { componentName.flattenToShortString() }
 
     @IgnoredOnParcel
     override val uniqueKey: String by lazy { flatComponentName }
